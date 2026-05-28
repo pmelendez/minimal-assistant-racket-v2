@@ -90,7 +90,7 @@
 
 ;; ===== BANNER =====
 
-(define MODEL    (or (getenv "AGENT_MODEL") "llama3.2"))
+(define MODEL    (or (getenv "AGENT_MODEL") "gemma4:31b-cloud")) ;; llama3.2 or deepseek-r1
 (define ENDPOINT "http://localhost:11434/v1/chat/completions")
 
 (define (banner-line)
