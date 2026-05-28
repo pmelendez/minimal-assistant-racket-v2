@@ -53,27 +53,29 @@
 (define (style s . codes) (string-append (apply string-append codes) s RESET))
 
 ;; ===== PALETTE & GLYPHS =====
+;; "Bare · stone" — slate theme from the design bundle: warm paper, near-black
+;; ink, a single restrained terracotta accent, no panels, no card chrome.
+;; The design is light-on-paper (#faf8f3 bg, #1a1813 ink); a terminal app
+;; doesn't own its background, so we invert: the paper hue becomes our primary
+;; text on the user's dark terminal, while the accent and the structure (one
+;; column, hairline rule, collapsed tool lines, minimal wordmark) carry the
+;; "stone" character. Same palette in spirit, made legible on dark.
 
-(define bg-c       '(16 14 10))
-(define panel      '(24 21 15))
-(define text       '(235 228 210))
-(define dim        '(138 130 112))
-(define muted      '(110 103 87))
-(define accent     '(212 165 116))
-(define accent-dim '(138 109 74))
-(define code-bg    '(20 17 12))
-(define error-c    '(196 84 74))
+(define ink       '(250 248 243))   ; #faf8f3 — primary text (paper, inverted)
+(define ink-soft  '(190 184 170))   ; secondary emphasis
+(define muted     '(138 132 120))   ; tertiary text
+(define faint     '(100 95 84))     ; quaternary, hairlines and rests
+(define accent    '(184 80 58))     ; #b8503a — terracotta, the only accent
+(define rule-soft '(56 52 46))      ; thin rule above prompt and turn separator
+(define error-c   '(184 70 56))     ; slate-danger #a83a26, lifted for dark bg
 
-(define GLYPH-USER     "❯") ; ❯
-(define GLYPH-AGENT    "⟡") ; ⟡
-(define GLYPH-THINK    "⌖") ; ⌖
-(define GLYPH-BAR      "│") ; │
-(define GLYPH-ERR      "⚠") ; ⚠
-(define GLYPH-CURSOR   "▎") ; ▎
-(define GLYPH-DOT      "●") ; ●
-(define GLYPH-CODE     "░") ; ░
-(define BRAILLE        "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") ; ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
-(define DASH           "─") ; ─
+(define GLYPH-USER    "›")
+(define GLYPH-DOT     "·")
+(define GLYPH-DIAMOND "◆")
+(define GLYPH-CURSOR  "▎")
+(define GLYPH-ERR     "⚠")
+(define BRAILLE       "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+(define DASH          "─")
 
 ;; --- color motion ---
 ;; lerp-color: linear blend between two RGB triples at t in [0,1].
@@ -93,16 +95,19 @@
 (define MODEL    (or (getenv "AGENT_MODEL") "llama3.2"))
 (define ENDPOINT "http://localhost:11434/v1/chat/completions")
 
+;; Quiet wordmark: ◆ thread · model. No box, no rule — the structure is
+;; whitespace, the only decoration is the diamond in accent.
 (define (banner-line)
-  (define head (string-append "  ╭" DASH " agent · " MODEL " "))
-  (string-append head (make-string (max 0 (- 60 (string-length head)))
-                                   (string-ref DASH 0))))
+  (string-append "  "
+                 (style GLYPH-DIAMOND (fg accent)) " "
+                 (style "thread" (string-append (fg ink) BOLD))
+                 (style (string-append " · " MODEL) (fg faint))))
 
 (define (exit-banner-line)
-  (string-append "  ╰" (make-string 34 (string-ref DASH 0))))
+  (style (string-append "  " (make-string 5 (string-ref DASH 0))) (fg faint)))
 
-(define (print-banner) (displayln (style (banner-line) (fg accent))) (newline))
-(define (print-exit)   (newline) (displayln (style (exit-banner-line) (fg accent))))
+(define (print-banner) (displayln (banner-line)) (newline))
+(define (print-exit)   (newline) (displayln (exit-banner-line)))
 
 ;; ===== STREAMING PARSER =====
 ;;
@@ -130,15 +135,8 @@
 ;; ===== TEXT TYPE RENDERERS =====
 ;;
 ;; Every renderer returns a list of strings, one per visual line (no embedded
-;; newlines). render-block is the single dispatcher over the 10 categories.
-
-(define COL 70) ; right edge for code/tool backgrounds
-
-;; fit/pad a raw (unstyled) string to exactly n display columns.
-(define (fit s n)
-  (define len (string-length s))
-  (cond [(> len n) (substring s 0 n)]
-        [else (string-append s (make-string (- n len) #\space))]))
+;; newlines). render-block is the single dispatcher over the categories the
+;; Bare design keeps: user, thinking, response (with inline code), tool, error.
 
 (define (wrap-chunks s n)
   (cond [(<= (string-length s) n) (list s)]
@@ -146,43 +144,38 @@
 
 (define (split-lines s) (regexp-split #rx"\n" s))
 
-(define (drop-trailing-empty lst)
-  (reverse (let loop ([r (reverse lst)])
-             (if (and (pair? r) (string=? (car r) "")) (loop (cdr r)) r))))
-
-;; 2 (user committed)
+;; 2 (user committed) — › glyph in accent, body in ink, 4-space continuation.
 (define (render-user-committed-lines u)
   (define ls (split-lines u))
-  (cons (string-append "  " (style GLYPH-USER (fg accent-dim)) " " (style (car ls) (fg text)))
-        (map (lambda (l) (string-append "    " (style l (fg text)))) (cdr ls))))
+  (cons (string-append "  " (style GLYPH-USER (fg accent)) " " (style (car ls) (fg ink)))
+        (map (lambda (l) (string-append "    " (style l (fg ink)))) (cdr ls))))
 
 ;; 1 (user input, live) — defined for completeness of the dispatcher; the main
 ;; loop uses cooked terminal input, so this path is exercised only by a future
 ;; raw-mode line editor.
 (define (render-user-live-lines input)
-  (list (string-append "  " (style GLYPH-USER (string-append (fg accent) BOLD)) " "
-                        (style input (fg text))
+  (list (string-append "  " (style GLYPH-USER (fg accent)) " "
+                        (style input (fg ink))
                         (style GLYPH-CURSOR (fg accent)))))
 
-;; 3 (agent thinking)
+;; 3 (agent thinking) — faint prose led by a spinner (active) or "·" (done).
+;; No "thinking" header — the lead glyph and the dim color carry the meaning.
 (define (render-thinking-lines ts final?)
   (define active? (and (turn-streaming? ts) (eq? (turn-state ts) 'thinking) (not final?)))
+  (define ms (current-inexact-milliseconds))
+  (define spin (string (string-ref BRAILLE
+                                   (modulo (quotient (inexact->exact (floor ms)) 80) 10))))
+  (define lead (if active?
+                   (style spin (breathing-fg ink-soft accent 2.0))
+                   (style GLYPH-DOT (fg faint))))
   (define body (split-lines (turn-thinking ts)))
-  (define header (string-append "  " (style (string-append GLYPH-THINK " thinking")
-                                            (string-append (fg accent-dim) ITALIC))))
-  (cons header
-        (for/list ([l body] [i (in-naturals)])
-          (define cur (if (and active? (= i (sub1 (length body))))
-                          (style GLYPH-CURSOR (breathing-fg accent-dim accent 2.0))
-                          ""))
-          (string-append "    " (style l (string-append (fg muted) ITALIC)) cur))))
+  (cons (string-append "  " lead " " (style (car body) (fg faint)))
+        (map (lambda (l) (string-append "    " (style l (fg faint)))) (cdr body))))
 
-;; 4 (agent response) + inline 5 (code blocks)
-(define (response-glyph ts final?)
-  (style GLYPH-AGENT
-         (if (or final? (not (turn-streaming? ts)))
-             (fg accent-dim)
-             (breathing-fg accent-dim accent 1.0))))
+;; 4 (agent response) + inline 5 (code blocks) — no role glyph, no card fills.
+;; The response reads as a paragraph of prose, indented under the user line.
+;; Fenced code blocks become "· lang" in muted plus body in ink-soft, with one
+;; extra indent step — no background, no left bar.
 
 (define (parse-response-segments text)
   (let loop ([ls (split-lines text)] [in-code #f] [acc '()])
@@ -201,58 +194,56 @@
          [else    (loop (cdr ls) #f (cons (list 'text ln) acc))])])))
 
 (define (render-response-lines ts final?)
-  (define glyph (response-glyph ts final?))
-  (let loop ([segs (parse-response-segments (turn-response ts))] [first? #t] [out '()])
-    (cond
-      [(null? segs) (reverse out)]
-      [else
-       (match (car segs)
-         [(list 'text s)
-          (define line (if first?
-                           (string-append "  " glyph " " (style s (fg text)))
-                           (string-append "    " (style s (fg text)))))
-          (loop (cdr segs) #f (cons line out))]
-         [(list 'code-open lang)
-          (define label (string-append (if first? (string-append "  " glyph " ") "  ")
-                                        (style (string-append "· " lang) (fg dim))))
-          (loop (cdr segs) #f (cons label out))]
-         [(list 'code s)
-          (loop (cdr segs) #f (cons (car (render-block 'code #:data s)) out))])])))
+  (define streaming? (and (turn-streaming? ts)
+                          (eq? (turn-state ts) 'normal)
+                          (not final?)))
+  (define lines
+    (let loop ([segs (parse-response-segments (turn-response ts))] [out '()])
+      (cond
+        [(null? segs) (reverse out)]
+        [else
+         (match (car segs)
+           [(list 'text s)
+            (loop (cdr segs) (cons (string-append "    " (style s (fg ink))) out))]
+           [(list 'code-open lang)
+            (if (non-empty-string? lang)
+                (loop (cdr segs)
+                      (cons (string-append "    "
+                                           (style (string-append GLYPH-DOT " " lang) (fg muted)))
+                            out))
+                (loop (cdr segs) out))]
+           [(list 'code s)
+            (loop (cdr segs) (cons (string-append "      " (style s (fg ink-soft))) out))])])))
+  ;; While streaming, blink the cursor at the end of the last line.
+  (cond
+    [(and streaming? (pair? lines))
+     (define tail (style GLYPH-CURSOR (breathing-fg ink-soft accent 1.0)))
+     (append (drop-right lines 1)
+             (list (string-append (last lines) tail)))]
+    [else lines]))
 
-;; 5 (code block content line)
-(define (code-content-line s)
-  (string-append "  " (style GLYPH-CODE (fg accent-dim))
-                 (bg code-bg) (fg text) " " (fit s 66) RESET))
-
-;; 7 (tool command)
-(define (tool-cmd-line cmd)
-  (string-append "  " (style GLYPH-BAR (fg accent-dim)) " "
-                 (bg panel) (fg text) "$ " (fit (car (split-lines cmd)) 64) RESET))
-
-;; 8 (tool execution — spinner, traveling shimmer, elapsed)
-(define (render-tool-exec t)
+;; 7/8/9 (tool — one collapsed line)
+;; Bare design: a single dim bullet per tool, e.g.
+;;   "·  ran `git status` · 0.4s"   (done)
+;;   "⠋  running `git status` · …"  (active)
+;; The full output still flows back to the model — only the visual is reduced.
+(define (render-tool-line t)
   (define ms (current-inexact-milliseconds))
-  (define elapsed (/ (- (or (tool-end t) ms) (tool-start t)) 1000.0))
-  (define spin (string (string-ref BRAILLE (modulo (quotient (inexact->exact (floor ms)) 80) 10))))
-  (define word "running")
-  (define pos (modulo (quotient (inexact->exact (floor ms)) 120) (string-length word)))
-  (define shimmer
-    (apply string-append
-           (for/list ([ch word] [i (in-naturals)])
-             (style (string ch) (fg (if (= i pos) text dim))))))
-  (string-append "  " (style GLYPH-BAR (fg accent-dim)) " "
-                 (style spin (fg accent)) " " shimmer " "
-                 (style (format "(~as)" (~r elapsed #:precision '(= 1))) (fg text))))
-
-;; 9 (tool output)
-(define (tool-output-lines out)
-  (append-map
-   (lambda (l)
-     (map (lambda (chunk)
-            (string-append "  " (style GLYPH-BAR (fg accent-dim)) " "
-                           (bg panel) (fg dim) (fit chunk 66) RESET))
-          (wrap-chunks (if (string=? l "") " " l) 66)))
-   (drop-trailing-empty (split-lines out))))
+  (define done? (eq? (tool-status t) 'done))
+  (define spin (string (string-ref BRAILLE
+                                   (modulo (quotient (inexact->exact (floor ms)) 80) 10))))
+  (define elapsed-s
+    (/ (- (if done? (tool-end t) ms) (tool-start t)) 1000.0))
+  (define lead (if done?
+                   (style GLYPH-DOT (fg faint))
+                   (style spin (breathing-fg ink-soft accent 1.5))))
+  (define verb (style (if done? "ran " "running ") (fg muted)))
+  (define cmd  (style (string-append "`" (car (split-lines (tool-cmd t))) "`") (fg ink-soft)))
+  (define meta (style (if done?
+                          (format " · ~as" (~r elapsed-s #:precision '(= 1)))
+                          " · …")
+                      (fg faint)))
+  (string-append "  " lead "  " verb cmd meta))
 
 ;; 10 (error)
 (define (render-error-lines msg)
@@ -268,28 +259,19 @@
     [(user-committed) (render-user-committed-lines data)]
     [(thinking)       (render-thinking-lines ts final?)]
     [(response)       (render-response-lines ts final?)]
-    [(code)           (list (code-content-line data))]
-    [(tool-header)    (list (string-append "  " (style (string-append GLYPH-BAR " bash") (fg accent-dim))))]
-    [(tool-cmd)       (list (tool-cmd-line data))]
-    [(tool-exec)      (list (render-tool-exec tool))]
-    [(tool-output)    (tool-output-lines data)]
+    [(tool)           (list (render-tool-line tool))]
     [(error)          (render-error-lines data)]
     [else '()]))
 
-(define (render-tool-lines t final?)
-  (append
-   (render-block 'tool-header)
-   (render-block 'tool-cmd #:data (tool-cmd t))
-   (if (and (eq? (tool-status t) 'running) (not final?))
-       (render-block 'tool-exec #:tool t) '())
-   (render-block 'tool-output #:data (tool-output t))))
+(define (render-tool-lines t final?) (render-block 'tool #:tool t))
 
 ;; idle waiting indicator (animation 1)
 (define (render-waiting-lines)
   (define ms (current-inexact-milliseconds))
   (define dots (make-string (modulo (quotient (inexact->exact (floor ms)) 150) 4) #\.))
-  (list (string-append "  " (style GLYPH-DOT (breathing-fg accent-dim accent 1.0)) " "
-                        (style (string-append "thinking" dots) (fg dim)))))
+  (list (string-append "  "
+                        (style GLYPH-DOT (breathing-fg ink-soft accent 1.0)) " "
+                        (style (string-append "thinking" dots) (fg faint)))))
 
 ;; ===== ANIMATIONS & LIVE REGION =====
 ;;
@@ -583,15 +565,20 @@
    (lambda () (display (string-append WRAP-ON SHOW)) (flush-output)))
   (parameterize-break #f (commit-turn ts)))
 
-;; Turn separator: blank, dim rule, blank — printed only between turns.
+;; Turn separator: blank · hairline rule · blank. The rule is the only
+;; chrome the Bare design keeps — sits just above the next prompt as a
+;; soft visual break between turns.
 (define (commit-turn ts)
-  (display (string-append "\n\n" (style (string-append "  " (make-string 5 (string-ref DASH 0))) (fg dim)) "\n\n"))
+  (display (string-append "\n\n"
+                          (style (string-append "  " (make-string 60 (string-ref DASH 0)))
+                                 (fg rule-soft))
+                          "\n\n"))
   (flush-output))
 
 ;; ===== MAIN =====
 
 (define (read-prompt)
-  (display (string-append "  " (style GLYPH-USER (string-append (fg accent) BOLD)) " " (fg text)))
+  (display (string-append "  " (style GLYPH-USER (fg accent)) " " (fg ink)))
   (flush-output)
   (begin0
     (with-handlers ([exn:break? (lambda (_) (display RESET) (newline) 'break)])
