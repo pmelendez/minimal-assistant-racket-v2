@@ -152,6 +152,26 @@
 
 (define (split-lines s) (regexp-split #rx"\n" s))
 
+(define (terminal-cols)
+  (define v (getenv "COLUMNS"))
+  (or (and v (string->number v)) 80))
+
+;; Word-wrap `s` to at most `max-cols` visible columns.
+(define (word-wrap s max-cols)
+  (if (<= (string-length s) max-cols)
+      (list s)
+      (let loop ([words (string-split s " ")] [line ""] [out '()])
+        (cond
+          [(null? words)
+           (reverse (if (non-empty-string? line) (cons line out) out))]
+          [else
+           (define w (car words))
+           (define candidate (if (string=? line "") w (string-append line " " w)))
+           (cond
+             [(<= (string-length candidate) max-cols) (loop (cdr words) candidate out)]
+             [(string=? line "")                      (loop (cdr words) "" (cons w out))]
+             [else                                    (loop words "" (cons line out))])]))))
+
 ;; 2 (user committed) — › glyph in accent, body in ink, 4-space continuation.
 (define (render-user-committed-lines u)
   (define ls (split-lines u))
@@ -212,7 +232,10 @@
         [else
          (match (car segs)
            [(list 'text s)
-            (loop (cdr segs) (cons (string-append "    " s) out))]
+            (define wrapped (word-wrap s (- (terminal-cols) 4)))
+            (loop (cdr segs)
+                  (append (reverse (map (lambda (l) (string-append "    " l)) wrapped))
+                          out))]
            [(list 'code-open lang)
             (if (non-empty-string? lang)
                 (loop (cdr segs)
