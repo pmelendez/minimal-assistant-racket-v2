@@ -806,9 +806,15 @@
 ;; derived from a known origin (col 0) rather than from wherever the last write
 ;; left the cursor.
 ;;
-;; "  › " is 4 visible columns (2 spaces + glyph + space); this constant is
-;; used to translate a buf-relative cur-pos into a terminal column number.
-(define PROMPT-PREFIX-COLS 4)
+;; Prompt prefix: "  › " normally (4 visible cols), "  dbg › " in debug mode (8 cols).
+;; Both functions are called at redraw time so toggling /debug takes effect immediately.
+(define (prompt-prefix-str)
+  (if (debug?)
+      (string-append "  " (style "dbg " (fg faint)) (style GLYPH-USER (fg accent)) " ")
+      (string-append "  " (style GLYPH-USER (fg accent)) " ")))
+
+(define (prompt-prefix-cols)
+  (if (debug?) 8 4))
 
 (define (redraw-input! buf cur-pos [menu-lines '()])
   (define n-menu (length menu-lines))
@@ -817,8 +823,7 @@
   (write-string CR o)
   (write-string CLR-EOS o)
   ;; Draw the prompt line.
-  (write-string (string-append "  " (style GLYPH-USER (fg accent)) " "
-                               (fg ink) buf RESET) o)
+  (write-string (string-append (prompt-prefix-str) (fg ink) buf RESET) o)
   ;; Draw menu rows below, each starting at col 0 (\r\n in raw mode).
   (when (pair? menu-lines)
     (write-string "\r\n" o)
@@ -827,7 +832,7 @@
   ;; cursor-up (if needed) + CR is the only reliable path back to a known column.
   (when (> n-menu 0) (write-string (cursor-up n-menu) o))
   (write-string CR o)
-  (write-string (cursor-right (+ PROMPT-PREFIX-COLS cur-pos)) o)
+  (write-string (cursor-right (+ (prompt-prefix-cols) cur-pos)) o)
   (display (get-output-string o))
   (flush-output))
 
