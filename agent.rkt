@@ -15,7 +15,8 @@
          racket/string
          racket/list
          racket/match
-         racket/system)
+         racket/system
+         racket/runtime-path)
 
 (provide (all-defined-out)) ; exported so a test harness can drive the renderer
 
@@ -575,36 +576,469 @@
                           "\n\n"))
   (flush-output))
 
+;; ===== PROMPT HISTORY =====
+;;
+;; Each submitted prompt is appended to .thread/history, one entry per line.
+;; Literal newlines within a prompt are stored as the two-character sequence \n
+;; so the file remains line-oriented. The in-memory list `prompt-history` is a
+;; flat list of decoded strings, oldest-first.
+
+(define HISTORY-DIR  ".thread")
+(define HISTORY-FILE (build-path HISTORY-DIR "history"))
+
+(define (ensure-history-dir!)
+  (unless (directory-exists? HISTORY-DIR) (make-directory HISTORY-DIR)))
+
+(define (encode-history-entry s) (string-replace s "\n" "\\n"))
+(define (decode-history-entry s) (string-replace s "\\n" "\n"))
+
+(define prompt-history (box '()))
+
+(define (load-history!)
+  (set-box! prompt-history
+    (if (file-exists? HISTORY-FILE)
+        (with-handlers ([exn:fail? (lambda (_) '())])
+          (call-with-input-file HISTORY-FILE
+            (lambda (in)
+              (let loop ([acc '()])
+                (define ln (read-line in 'any))
+                (if (eof-object? ln)
+                    (filter non-empty-string? (reverse acc))
+                    (loop (cons (decode-history-entry ln) acc)))))))
+        '())))
+
+(define (save-prompt! prompt)
+  (ensure-history-dir!)
+  (call-with-output-file HISTORY-FILE
+    (lambda (out) (displayln (encode-history-entry prompt) out))
+    #:exists 'append)
+  (set-box! prompt-history (append (unbox prompt-history) (list prompt))))
+
+;; ===== COMMAND SYSTEM =====
+;;
+;; Commands live in commands/*.rkt — each file provides a single binding
+;; `commands`, which is a plain list of hashes with keys:
+;;   'name    — string without "/", used for matching/display (e.g. "echo")
+;;   'summary — one-line description shown in the autocomplete menu
+;;   'run     — (lambda (arg ctx) ...) where arg is the raw string after the
+;;              command name (possibly "") and ctx is a hash with keys:
+;;                'print    — (-> string? void) outputs one line to the terminal
+;;                'commands — the current command table (listof hash?) for /help
+;;
+;; Plain hashes are used so command files need no imports from agent.rkt.
+;; Last-loaded-wins on name collisions; a broken file is skipped with a dim note.
+;; The table is built once at startup and sorted alphabetically by name.
+
+(define-runtime-path commands-dir "commands")
+
+(define command-table (box '()))
+
+(define (load-commands!)
+  (define table (make-hash))
+  (when (directory-exists? commands-dir)
+    (for ([entry (in-list (directory-list commands-dir #:build? #t))])
+      (when (and (file-exists? entry)
+                 (string-suffix? (path->string entry) ".rkt"))
+        (with-handlers
+          ([exn:fail?
+            (lambda (e)
+              (displayln (style (format "  skipped ~a: ~a"
+                                       (path->string entry) (exn-message e))
+                                (fg faint)))
+              (flush-output))])
+          (define cmds (dynamic-require entry 'commands))
+          (for ([cmd (in-list cmds)])
+            (define name (hash-ref cmd 'name ""))
+            (when (hash-has-key? table name)
+              (displayln (style (format "  note: /~a redefined by ~a"
+                                       name (path->string entry))
+                                (fg muted)))
+              (flush-output))
+            (hash-set! table name cmd))))))
+  (set-box! command-table
+            (sort (hash-values table) string<? #:key (lambda (c) (hash-ref c 'name "")))))
+
+(define (make-cmd-ctx)
+  (hash 'print      (lambda (s) (displayln s) (flush-output))
+        'commands   (unbox command-table)
+        'print-exit print-exit))
+
+;; Returns the subset of command-table whose name has `query` as a prefix.
+(define (command-matches query)
+  (filter (lambda (c) (string-prefix? (hash-ref c 'name "") query))
+          (unbox command-table)))
+
+;; Render the autocomplete menu as a list of visual-line strings (same contract
+;; as other renderers). hi-idx is the 0-based highlighted row within `items`.
+(define MAX-MENU-ROWS 8)
+
+(define (render-command-menu items hi-idx)
+  (define visible (take items (min MAX-MENU-ROWS (length items))))
+  (define more    (- (length items) (length visible)))
+  (define safe-hi (if (> (length visible) 0) (min hi-idx (sub1 (length visible))) 0))
+  (define rows
+    (for/list ([cmd (in-list visible)] [i (in-naturals)])
+      (define name-s    (string-append "/" (hash-ref cmd 'name "")))
+      (define summary-s (hash-ref cmd 'summary ""))
+      (if (= i safe-hi)
+          (string-append "  " (style (string-append GLYPH-DIAMOND " " name-s) (fg accent))
+                         "  " (style summary-s (fg muted)))
+          (string-append "    " (style name-s (fg muted))
+                         "  " (style summary-s (fg faint))))))
+  (if (> more 0)
+      (append rows (list (string-append "    " (style (format "+~a more" more) (fg faint)))))
+      rows))
+
+;; Look up and execute a /command line, or render an error for unknown commands.
+;; Returns the value produced by the command's run proc (or #f for errors).
+;; When that value is 'exit, the caller should not loop — no separator is printed.
+(define (dispatch-slash line)
+  (define m (regexp-match #rx"^/([^ ]*) ?(.*)$" line))
+  (define-values (cmd-name cmd-arg)
+    (if m
+        (values (cadr m) (string-trim (caddr m)))
+        (values "" "")))
+  (define cmd (findf (lambda (c) (string=? (hash-ref c 'name "") cmd-name))
+                     (unbox command-table)))
+  (define run-result
+    (if cmd
+        ((hash-ref cmd 'run) cmd-arg (make-cmd-ctx))
+        (begin
+          (for ([ln (render-block 'error #:data (format "unknown command: /~a" cmd-name))])
+            (displayln ln))
+          (flush-output)
+          #f)))
+  (unless (eq? run-result 'exit)
+    (display (string-append "\n\n"
+                            (style (string-append "  " (make-string 60 (string-ref DASH 0)))
+                                   (fg rule-soft))
+                            "\n\n"))
+    (flush-output))
+  run-result)
+
+;; ===== RAW-MODE LINE EDITOR =====
+;;
+;; Replaces the cooked read-line prompt with a character-at-a-time editor that
+;; supports left/right cursor movement, backspace, and up/down history navigation.
+;;
+;; Terminal mode protocol: stty raw -echo before reading, stty sane after.
+;; dynamic-wind guarantees the restore call runs even on exceptions.
+;;
+;; History model:
+;;   hist-idx = -1          → "current" input (saved-input preserves it while browsing)
+;;   hist-idx = 0..len-1    → a previous entry (0 = oldest, len-1 = most recent)
+;; Pressing Enter saves whatever is in the buffer as a *new* history entry, so
+;; editing an old prompt and submitting it creates a copy, leaving the original intact.
+
+(define (stty-raw!)  (void (system "stty raw -echo 2>/dev/null")))
+(define (stty-sane!) (void (system "stty sane 2>/dev/null")))
+
+(define (cursor-left  n) (if (> n 0) (format "~a[~aD" ESC n) ""))
+(define (cursor-right n) (if (> n 0) (format "~a[~aC" ESC n) ""))
+
+;; Returns a char (or #f on timeout) — used only for escape-sequence lookahead.
+;; peek-bytes-evt becomes ready when a byte is available without consuming it;
+;; we then read-char to consume it.
+(define (try-read-char/ms ms)
+  (define avail (sync/timeout (/ ms 1000.0)
+                               (peek-bytes-evt 1 0 #f (current-input-port))))
+  (and avail (not (equal? avail #"")) (read-char (current-input-port))))
+
+;; Consume the rest of an escape sequence after ESC has been read.
+;; Returns a symbol: 'up 'down 'left 'right 'escape 'unknown.
+(define (read-escape-seq)
+  (define c1 (try-read-char/ms 50))
+  (cond
+    [(not c1) 'escape]
+    [(char=? c1 #\[)
+     (case (try-read-char/ms 50)
+       [(#\A) 'up]
+       [(#\B) 'down]
+       [(#\C) 'right]
+       [(#\D) 'left]
+       [else 'unknown])]
+    [else 'unknown]))
+
+;; Redraw the prompt line, optionally followed by autocomplete menu lines below.
+;;
+;; In stty-raw mode, "\n" is bare LF — it moves the cursor *down* but keeps
+;; the same column. Every new line therefore requires CR+LF ("\r\n") to start
+;; at column 0. The cursor-repositioning step uses the same CR+cursor-right
+;; approach whether or not menu rows were drawn, so the final column is always
+;; derived from a known origin (col 0) rather than from wherever the last write
+;; left the cursor.
+;;
+;; "  › " is 4 visible columns (2 spaces + glyph + space); this constant is
+;; used to translate a buf-relative cur-pos into a terminal column number.
+(define PROMPT-PREFIX-COLS 4)
+
+(define (redraw-input! buf cur-pos [menu-lines '()])
+  (define n-menu (length menu-lines))
+  (define o (open-output-string))
+  ;; Wipe: col-0 → erase to end of screen removes the old prompt + any old menu rows.
+  (write-string CR o)
+  (write-string CLR-EOS o)
+  ;; Draw the prompt line.
+  (write-string (string-append "  " (style GLYPH-USER (fg accent)) " "
+                               (fg ink) buf RESET) o)
+  ;; Draw menu rows below, each starting at col 0 (\r\n in raw mode).
+  (when (pair? menu-lines)
+    (write-string "\r\n" o)
+    (write-string (string-join menu-lines "\r\n") o))
+  ;; Return cursor to col 0 of the prompt line, then advance to cur-pos.
+  ;; cursor-up (if needed) + CR is the only reliable path back to a known column.
+  (when (> n-menu 0) (write-string (cursor-up n-menu) o))
+  (write-string CR o)
+  (write-string (cursor-right (+ PROMPT-PREFIX-COLS cur-pos)) o)
+  (display (get-output-string o))
+  (flush-output))
+
+;; Main raw-mode line editor. Returns: string | 'break | eof.
+;;
+;; Menu mode is active while buf starts with "/" and has no space yet (and was
+;; not dismissed). In menu mode: Up/Down move the highlight, Tab/Enter complete
+;; the buffer to "/<name> " (trailing space closes the menu), Esc dismisses.
+;; History nav (Up/Down) is suppressed while the menu is open.
+(define (read-line-raw history-list)
+  (define hist     (list->vector history-list))
+  (define hist-len (vector-length hist))
+  (define hist-idx    (box -1))
+  (define saved-input (box ""))
+  (define buf         (box ""))
+  (define pos         (box 0))
+  (define result      (box eof))
+  ;; Menu state
+  (define menu-hi        (box 0))   ; highlighted row (clamped to visible range)
+  (define menu-dismissed (box #f))  ; Esc suppresses until buf returns to ""
+
+  ;; True when the autocomplete menu should be shown.
+  (define (menu-active?)
+    (and (not (unbox menu-dismissed))
+         (let ([b (unbox buf)])
+           (and (regexp-match? #rx"^/" b) (not (regexp-match? #rx" " b))))))
+
+  ;; Filtered command list for the current buffer query.
+  (define (get-matches)
+    (if (menu-active?)
+        (command-matches (substring (unbox buf) 1))
+        '()))
+
+  ;; Full redraw: prompt line + autocomplete menu (if active).
+  (define (redraw!)
+    (define items (if (menu-active?)
+                      (command-matches (substring (unbox buf) 1))
+                      '()))
+    (define n (length items))
+    ;; Clamp highlight within visible rows.
+    (when (and (> n 0) (>= (unbox menu-hi) (min n MAX-MENU-ROWS)))
+      (set-box! menu-hi (sub1 (min n MAX-MENU-ROWS))))
+    (define menu-lines
+      (cond
+        [(not (menu-active?))  '()]
+        [(= n 0) (list (string-append "    " (style "no commands match" (fg faint))))]
+        [else    (render-command-menu items (unbox menu-hi))]))
+    (redraw-input! (unbox buf) (unbox pos) menu-lines))
+
+  ;; Complete buffer to /<name> + trailing space, reset menu.
+  (define (do-complete! items)
+    (define name (hash-ref (list-ref items (min (unbox menu-hi) (sub1 (length items)))) 'name ""))
+    (define completed (string-append "/" name " "))
+    (set-box! buf completed)
+    (set-box! pos (string-length completed))
+    (set-box! menu-hi 0)
+    (redraw!))
+
+  (stty-raw!)
+  (redraw!)
+
+  (dynamic-wind
+    void
+    (lambda ()
+      (let loop ()
+        (define c (read-char (current-input-port)))
+        (when (not (eof-object? c))
+          (define code (char->integer c))
+          (cond
+            ;; --- Enter: complete from menu, or submit ---
+            [(or (= code 13) (= code 10))
+             (define items (get-matches))
+             (cond
+               [(and (menu-active?) (pair? items))
+                ;; Complete to /<name> ; second Enter submits.
+                (do-complete! items)
+                (loop)]
+               [(and (menu-active?) (null? items))
+                ;; No match — stay in editor.
+                (loop)]
+               [else
+                ;; Submit: CR + CLR-EOS erases menu rows before returning.
+                (display (string-append CR CLR-EOS RESET "\n")) (flush-output)
+                (set-box! result (unbox buf))])]
+
+            ;; --- Ctrl+C ---
+            [(= code 3)
+             (display (string-append CR CLR-EOS RESET "\n")) (flush-output)
+             (set-box! result 'break)]
+
+            ;; --- Ctrl+D: EOF only on empty buffer ---
+            [(= code 4)
+             (if (string=? (unbox buf) "")
+                 (begin (display (string-append CR CLR-EOS RESET "\n")) (flush-output)
+                        (set-box! result eof))
+                 (loop))]
+
+            ;; --- Backspace ---
+            [(or (= code 127) (= code 8))
+             (define p (unbox pos))
+             (when (> p 0)
+               (define b (unbox buf))
+               (define new-buf (string-append (substring b 0 (sub1 p)) (substring b p)))
+               (set-box! buf new-buf)
+               (set-box! pos (sub1 p))
+               (set-box! menu-hi 0)
+               ;; Clear dismiss when buf empties — allows menu to reopen on next /.
+               (when (string=? new-buf "") (set-box! menu-dismissed #f))
+               (redraw!))
+             (loop)]
+
+            ;; --- Ctrl+A: move to start ---
+            [(= code 1)
+             (set-box! pos 0)
+             (redraw!)
+             (loop)]
+
+            ;; --- Ctrl+E: move to end ---
+            [(= code 5)
+             (set-box! pos (string-length (unbox buf)))
+             (redraw!)
+             (loop)]
+
+            ;; --- Tab: complete from menu ---
+            [(= code 9)
+             (define items (get-matches))
+             (when (and (menu-active?) (pair? items))
+               (do-complete! items))
+             (loop)]
+
+            ;; --- ESC: arrow keys, or bare Esc to dismiss menu ---
+            [(= code 27)
+             (case (read-escape-seq)
+               [(up)
+                (cond
+                  [(menu-active?)
+                   (define hi (unbox menu-hi))
+                   (when (> hi 0) (set-box! menu-hi (sub1 hi)))
+                   (redraw!)]
+                  [else
+                   (define idx (unbox hist-idx))
+                   (cond
+                     [(= idx -1)
+                      (set-box! saved-input (unbox buf))
+                      (when (> hist-len 0)
+                        (define ni (sub1 hist-len))
+                        (set-box! hist-idx ni)
+                        (set-box! buf (vector-ref hist ni))
+                        (set-box! pos (string-length (vector-ref hist ni))))]
+                     [(> idx 0)
+                      (define ni (sub1 idx))
+                      (set-box! hist-idx ni)
+                      (set-box! buf (vector-ref hist ni))
+                      (set-box! pos (string-length (vector-ref hist ni)))])
+                   (redraw!)])
+                (loop)]
+               [(down)
+                (cond
+                  [(menu-active?)
+                   (define items (get-matches))
+                   (define max-hi (sub1 (min (length items) MAX-MENU-ROWS)))
+                   (when (< (unbox menu-hi) max-hi)
+                     (set-box! menu-hi (add1 (unbox menu-hi))))
+                   (redraw!)]
+                  [else
+                   (define idx (unbox hist-idx))
+                   (cond
+                     [(= idx -1) (void)]
+                     [(= idx (sub1 hist-len))
+                      (set-box! hist-idx -1)
+                      (define s (unbox saved-input))
+                      (set-box! buf s)
+                      (set-box! pos (string-length s))]
+                     [else
+                      (define ni (add1 idx))
+                      (set-box! hist-idx ni)
+                      (set-box! buf (vector-ref hist ni))
+                      (set-box! pos (string-length (vector-ref hist ni)))])
+                   (redraw!)])
+                (loop)]
+               [(left)
+                (define p (unbox pos))
+                (when (> p 0)
+                  (set-box! pos (sub1 p))
+                  (display (cursor-left 1)) (flush-output))
+                (loop)]
+               [(right)
+                (define p (unbox pos))
+                (define b (unbox buf))
+                (when (< p (string-length b))
+                  (set-box! pos (add1 p))
+                  (display (cursor-right 1)) (flush-output))
+                (loop)]
+               [else
+                ;; Bare Esc: dismiss the menu without changing the buffer.
+                (when (menu-active?)
+                  (set-box! menu-dismissed #t)
+                  (redraw!))
+                (loop)])]
+
+            ;; --- Printable character: insert at cursor ---
+            [(>= code 32)
+             (define b (unbox buf))
+             (define p (unbox pos))
+             (set-box! buf (string-append (substring b 0 p) (string c) (substring b p)))
+             (set-box! pos (add1 p))
+             (set-box! menu-hi 0)
+             (redraw!)
+             (loop)]
+
+            ;; Unknown control character — ignore.
+            [else (loop)]))))
+    (lambda () (stty-sane!)))
+
+  (unbox result))
+
 ;; ===== MAIN =====
 
 (define (read-prompt)
-  (display (string-append "  " (style GLYPH-USER (fg accent)) " " (fg ink)))
-  (flush-output)
-  (begin0
-    (with-handlers ([exn:break? (lambda (_) (display RESET) (newline) 'break)])
-      (read-line (current-input-port) 'any))
-    (display RESET) (flush-output)))
+  (read-line-raw (unbox prompt-history)))
 
 (define (main)
   (break-enabled #t)
+  (load-history!)
+  (load-commands!)
   (print-banner)
   (let loop ()
     (define line (read-prompt))
     (cond
       [(eof-object? line) (print-exit)]
       [(eq? line 'break) (loop)]
-      [(string=? (string-trim line) "exit") (print-exit)]
       [(string=? (string-trim line) "") (loop)]
       [else
-       ;; the terminal echoed "  ❯ <input>\n"; reclaim that line as the live
-       ;; region's top-left so the redraw geometry starts clean.
+       ;; Reclaim the raw-mode prompt line as the live region's top-left.
        (display (string-append (cursor-up 1) CR CLR-LINE))
        (flush-output)
-       (run-turn (string-trim line))
-       (loop)])))
+       (define trimmed (string-trim line))
+       (cond
+         [(string-prefix? trimmed "/")
+          (save-prompt! trimmed)
+          (unless (eq? (dispatch-slash trimmed) 'exit)
+            (loop))]
+         [else
+          (save-prompt! trimmed)
+          (run-turn trimmed)
+          (loop)])])))
 
 ;; Global cleanup runs whatever the exit path: show cursor, reset SGR, re-enable
-;; wrap. The only intended exits are Ctrl+D and `exit`, both via main returning.
+;; wrap. The only intended exits are Ctrl+D and /exit, both via main returning.
 (module+ main
   (dynamic-wind
    void
