@@ -96,6 +96,13 @@
 (define MODEL    (or (getenv "AGENT_MODEL") "gemma4:31b-cloud")) ;; llama3.2 or deepseek-r1
 (define ENDPOINT "http://localhost:11434/v1/chat/completions")
 
+(define debug-mode
+  (box (or (equal? (getenv "AGENT_DEBUG") "1")
+           (and (member "--debug" (vector->list (current-command-line-arguments))) #t))))
+
+(define (debug?) (unbox debug-mode))
+(define (set-debug! v) (set-box! debug-mode v))
+
 ;; Quiet wordmark: ◆ thread · model. No box, no rule — the structure is
 ;; whitespace, the only decoration is the diamond in accent.
 (define (banner-line)
@@ -292,12 +299,13 @@
               [state #:mutable] [pending #:mutable] [tools #:mutable]
               [waiting? #:mutable] [streaming? #:mutable]
               [interrupted? #:mutable] [error #:mutable]
+              [debug-log #:mutable]
               prev-lines stop lock render-lock))
 
 (struct tool (cmd [output #:mutable] [status #:mutable] [start #:mutable] [end #:mutable]))
 
 (define (make-turn user)
-  (turn user "" "" 'normal "" '() #t #f #f #f
+  (turn user "" "" 'normal "" '() #t #f #f #f '()
         (box 0) (box #f) (make-semaphore 1) (make-semaphore 1)))
 
 ;; --- shared-state mutators (all under the per-turn content lock) ---
@@ -432,6 +440,7 @@
 (define (stream-completion ts msgs)
   (set-turn-streaming?! ts #t)
   (define body (hash 'model MODEL 'messages msgs 'stream #t 'tools (list BASH-TOOL)))
+  (debug-log! ts "request" (lambda () (jsexpr->string body #:indent 2)))
   (define acc (make-hash))
   (define raw (open-output-string))
   (define resp (post ENDPOINT
@@ -484,6 +493,7 @@
 (define (execute-bash! ts cmd)
   (define t (tool cmd "" 'running (current-inexact-milliseconds) #f))
   (add-tool! ts t)
+  (debug-log! ts "tool input" (lambda () cmd))
   (define result
     (with-handlers ([exn:fail? (lambda (e) (string-append "error: " (exn-message e)))])
       (define-values (sp child-out child-in _err)
@@ -501,9 +511,26 @@
       (tool-output t)))
   (set-tool-status! t 'done)
   (set-tool-end! t (current-inexact-milliseconds))
+  (debug-log! ts "tool output" (lambda () result))
   result)
 
 ;; ===== AGENT LOOP =====
+
+(define (debug-log! ts label body-thunk)
+  (when (debug?)
+    (define body (body-thunk))
+    (set-turn-debug-log! ts (append (turn-debug-log ts) (list (cons label body))))))
+
+(define (print-debug-block label body)
+  (displayln
+    (string-append
+      "  " (style (string-append GLYPH-DIAMOND " debug · " label) (fg faint))
+      "\n"
+      (string-join
+        (map (lambda (line) (string-append "  " (style line DIM)))
+             (split-lines body))
+        "\n")
+      "\n")))
 
 (define history (box (list (hash 'role "system" 'content SYSTEM-PROMPT))))
 (define id-counter (box 0))
@@ -517,6 +544,11 @@
   (let loop ([msgs (append (unbox history) (list (hash 'role "user" 'content (turn-user ts))))]
              [iter 0])
     (define-values (raw tcs) (stream-completion ts msgs))
+    (debug-log! ts "raw response" (lambda () raw))
+    (for ([t (in-list tcs)])
+      (debug-log! ts (format "tool call · ~a" (tcacc-name t))
+                  (lambda () (format "id: ~a\nname: ~a\narguments: ~a"
+                                     (or (tcacc-id t) "?") (tcacc-name t) (tcacc-args t)))))
     (cond
       [(and (pair? tcs) (< iter 8))
        (define calls
@@ -574,7 +606,11 @@
                           (style (string-append "  " (make-string 60 (string-ref DASH 0)))
                                  (fg rule-soft))
                           "\n\n"))
-  (flush-output))
+  (flush-output)
+  (when (debug?)
+    (for ([entry (turn-debug-log ts)])
+      (print-debug-block (car entry) (cdr entry)))
+    (flush-output)))
 
 ;; ===== PROMPT HISTORY =====
 ;;
@@ -661,7 +697,9 @@
 (define (make-cmd-ctx)
   (hash 'print      (lambda (s) (displayln s) (flush-output))
         'commands   (unbox command-table)
-        'print-exit print-exit))
+        'print-exit print-exit
+        'debug?     debug?
+        'set-debug! set-debug!))
 
 ;; Returns the subset of command-table whose name has `query` as a prefix.
 (define (command-matches query)
