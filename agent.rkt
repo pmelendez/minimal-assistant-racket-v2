@@ -66,7 +66,7 @@
 (define ink-soft  '(190 184 170))   ; secondary emphasis
 (define muted     '(138 132 120))   ; tertiary text
 (define faint     '(100 95 84))     ; quaternary, hairlines and rests
-(define accent    '(184 80 58))     ; #b8503a — terracotta, the only accent
+(define accent    '(210 105 74))    ; #d2694a — "Ember", the one fixed brand accent
 (define rule-soft '(56 52 46))      ; thin rule above prompt and turn separator
 (define error-c   '(184 70 56))     ; slate-danger #a83a26, lifted for dark bg
 
@@ -108,11 +108,11 @@
 (define (banner-line)
   (string-append "  "
                  (style GLYPH-DIAMOND (fg accent)) " "
-                 (style "thread" (string-append (fg ink) BOLD))
-                 (style (string-append " · " MODEL) (fg faint))))
+                 (style "thread" BOLD)
+                 (style (string-append " · " MODEL) DIM)))
 
 (define (exit-banner-line)
-  (style (string-append "  " (make-string 5 (string-ref DASH 0))) (fg faint)))
+  (style (string-append "  " (make-string 5 (string-ref DASH 0))) DIM))
 
 (define (print-banner) (displayln (banner-line)) (newline))
 (define (print-exit)   (newline) (displayln (exit-banner-line)))
@@ -155,15 +155,15 @@
 ;; 2 (user committed) — › glyph in accent, body in ink, 4-space continuation.
 (define (render-user-committed-lines u)
   (define ls (split-lines u))
-  (cons (string-append "  " (style GLYPH-USER (fg accent)) " " (style (car ls) (fg ink)))
-        (map (lambda (l) (string-append "    " (style l (fg ink)))) (cdr ls))))
+  (cons (string-append "  " (style GLYPH-USER (fg accent)) " " (car ls))
+        (map (lambda (l) (string-append "    " l)) (cdr ls))))
 
 ;; 1 (user input, live) — defined for completeness of the dispatcher; the main
 ;; loop uses cooked terminal input, so this path is exercised only by a future
 ;; raw-mode line editor.
 (define (render-user-live-lines input)
   (list (string-append "  " (style GLYPH-USER (fg accent)) " "
-                        (style input (fg ink))
+                        input
                         (style GLYPH-CURSOR (fg accent)))))
 
 ;; 3 (agent thinking) — faint prose led by a spinner (active) or "·" (done).
@@ -174,11 +174,11 @@
   (define spin (string (string-ref BRAILLE
                                    (modulo (quotient (inexact->exact (floor ms)) 80) 10))))
   (define lead (if active?
-                   (style spin (breathing-fg ink-soft accent 2.0))
-                   (style GLYPH-DOT (fg faint))))
+                   (style spin (breathing-fg muted accent 2.0))
+                   (style GLYPH-DOT DIM)))
   (define body (split-lines (turn-thinking ts)))
-  (cons (string-append "  " lead " " (style (car body) (fg faint)))
-        (map (lambda (l) (string-append "    " (style l (fg faint)))) (cdr body))))
+  (cons (string-append "  " lead " " (style (car body) DIM))
+        (map (lambda (l) (string-append "    " (style l DIM))) (cdr body))))
 
 ;; 4 (agent response) + inline 5 (code blocks) — no role glyph, no card fills.
 ;; The response reads as a paragraph of prose, indented under the user line.
@@ -212,20 +212,20 @@
         [else
          (match (car segs)
            [(list 'text s)
-            (loop (cdr segs) (cons (string-append "    " (style s (fg ink))) out))]
+            (loop (cdr segs) (cons (string-append "    " s) out))]
            [(list 'code-open lang)
             (if (non-empty-string? lang)
                 (loop (cdr segs)
                       (cons (string-append "    "
-                                           (style (string-append GLYPH-DOT " " lang) (fg muted)))
+                                           (style (string-append GLYPH-DOT " " lang) DIM))
                             out))
                 (loop (cdr segs) out))]
            [(list 'code s)
-            (loop (cdr segs) (cons (string-append "      " (style s (fg ink-soft))) out))])])))
+            (loop (cdr segs) (cons (string-append "      " (style s DIM)) out))])])))
   ;; While streaming, blink the cursor at the end of the last line.
   (cond
     [(and streaming? (pair? lines))
-     (define tail (style GLYPH-CURSOR (breathing-fg ink-soft accent 1.0)))
+     (define tail (style GLYPH-CURSOR (breathing-fg muted accent 1.0)))
      (append (drop-right lines 1)
              (list (string-append (last lines) tail)))]
     [else lines]))
@@ -243,14 +243,14 @@
   (define elapsed-s
     (/ (- (if done? (tool-end t) ms) (tool-start t)) 1000.0))
   (define lead (if done?
-                   (style GLYPH-DOT (fg faint))
-                   (style spin (breathing-fg ink-soft accent 1.5))))
-  (define verb (style (if done? "ran " "running ") (fg muted)))
-  (define cmd  (style (string-append "`" (car (split-lines (tool-cmd t))) "`") (fg ink-soft)))
+                   (style GLYPH-DOT DIM)
+                   (style spin (breathing-fg muted accent 1.5))))
+  (define verb (style (if done? "ran " "running ") DIM))
+  (define cmd  (string-append "`" (car (split-lines (tool-cmd t))) "`"))
   (define meta (style (if done?
                           (format " · ~as" (~r elapsed-s #:precision '(= 1)))
                           " · …")
-                      (fg faint)))
+                      DIM))
   (string-append "  " lead "  " verb cmd meta))
 
 ;; 10 (error)
@@ -278,8 +278,8 @@
   (define ms (current-inexact-milliseconds))
   (define dots (make-string (modulo (quotient (inexact->exact (floor ms)) 150) 4) #\.))
   (list (string-append "  "
-                        (style GLYPH-DOT (breathing-fg ink-soft accent 1.0)) " "
-                        (style (string-append "thinking" dots) (fg faint)))))
+                        (style GLYPH-DOT (breathing-fg muted accent 1.0)) " "
+                        (style (string-append "thinking" dots) DIM))))
 
 ;; ===== ANIMATIONS & LIVE REGION =====
 ;;
@@ -362,6 +362,7 @@
       (define prev (unbox (turn-prev-lines ts)))
       (define o (open-output-string))
       (write-string SYNC-ON o)
+      (write-string RESET o)                                ; clear stale SGR before wipe
       (write-string CR o)                                   ; column 0
       (when (> prev 1) (write-string (cursor-up (sub1 prev)) o)) ; up to top line
       (write-string CLR-EOS o)                              ; wipe region
@@ -524,7 +525,7 @@
 (define (print-debug-block label body)
   (displayln
     (string-append
-      "  " (style (string-append GLYPH-DIAMOND " debug · " label) (fg faint))
+      "  " (style (string-append GLYPH-DIAMOND " debug · " label) DIM)
       "\n"
       (string-join
         (map (lambda (line) (string-append "  " (style line DIM)))
@@ -604,7 +605,7 @@
 (define (commit-turn ts)
   (display (string-append "\n\n"
                           (style (string-append "  " (make-string 60 (string-ref DASH 0)))
-                                 (fg rule-soft))
+                                 DIM)
                           "\n\n"))
   (flush-output)
   (when (debug?)
@@ -680,7 +681,7 @@
             (lambda (e)
               (displayln (style (format "  skipped ~a: ~a"
                                        (path->string entry) (exn-message e))
-                                (fg faint)))
+                                DIM))
               (flush-output))])
           (define cmds (dynamic-require entry 'commands))
           (for ([cmd (in-list cmds)])
@@ -688,7 +689,7 @@
             (when (hash-has-key? table name)
               (displayln (style (format "  note: /~a redefined by ~a"
                                        name (path->string entry))
-                                (fg muted)))
+                                DIM))
               (flush-output))
             (hash-set! table name cmd))))))
   (set-box! command-table
@@ -719,12 +720,12 @@
       (define name-s    (string-append "/" (hash-ref cmd 'name "")))
       (define summary-s (hash-ref cmd 'summary ""))
       (if (= i safe-hi)
-          (string-append "  " (style (string-append GLYPH-DIAMOND " " name-s) (fg accent))
-                         "  " (style summary-s (fg muted)))
-          (string-append "    " (style name-s (fg muted))
-                         "  " (style summary-s (fg faint))))))
+          (string-append "  " (style (string-append GLYPH-USER " " name-s) (fg accent))
+                         "  " summary-s)
+          (string-append "    " (style name-s DIM)
+                         "  " (style summary-s DIM)))))
   (if (> more 0)
-      (append rows (list (string-append "    " (style (format "+~a more" more) (fg faint)))))
+      (append rows (list (string-append "    " (style (format "+~a more" more) DIM))))
       rows))
 
 ;; Look up and execute a /command line, or render an error for unknown commands.
@@ -749,7 +750,7 @@
   (unless (eq? run-result 'exit)
     (display (string-append "\n\n"
                             (style (string-append "  " (make-string 60 (string-ref DASH 0)))
-                                   (fg rule-soft))
+                                   DIM)
                             "\n\n"))
     (flush-output))
   run-result)
@@ -810,7 +811,7 @@
 ;; Both functions are called at redraw time so toggling /debug takes effect immediately.
 (define (prompt-prefix-str)
   (if (debug?)
-      (string-append "  " (style "dbg " (fg faint)) (style GLYPH-USER (fg accent)) " ")
+      (string-append "  " (style "dbg " DIM) (style GLYPH-USER (fg accent)) " ")
       (string-append "  " (style GLYPH-USER (fg accent)) " ")))
 
 (define (prompt-prefix-cols)
@@ -820,10 +821,11 @@
   (define n-menu (length menu-lines))
   (define o (open-output-string))
   ;; Wipe: col-0 → erase to end of screen removes the old prompt + any old menu rows.
+  (write-string RESET o)
   (write-string CR o)
   (write-string CLR-EOS o)
   ;; Draw the prompt line.
-  (write-string (string-append (prompt-prefix-str) (fg ink) buf RESET) o)
+  (write-string (string-append (prompt-prefix-str) buf) o)
   ;; Draw menu rows below, each starting at col 0 (\r\n in raw mode).
   (when (pair? menu-lines)
     (write-string "\r\n" o)
@@ -878,7 +880,7 @@
     (define menu-lines
       (cond
         [(not (menu-active?))  '()]
-        [(= n 0) (list (string-append "    " (style "no commands match" (fg faint))))]
+        [(= n 0) (list (string-append "    " (style "no commands match" DIM)))]
         [else    (render-command-menu items (unbox menu-hi))]))
     (redraw-input! (unbox buf) (unbox pos) menu-lines))
 
