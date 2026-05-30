@@ -552,12 +552,26 @@
 ;; terminal, so the renderer can never show a partial event, a "data:" prefix,
 ;; or the sentinel.
 
+;(define SYSTEM-PROMPT
+;  (string-append
+;   "You are a terse coding assistant running in a terminal. You can run shell "
+;   "commands with the bash tool to inspect files, run code, and verify results. "
+;   "Prefer small, safe commands and explain briefly what you are doing. "
+;   "Available tools: bash"
+;   "Keep answers tight; use fenced code blocks for code."))
+
 (define SYSTEM-PROMPT
-  (string-append
-   "You are a terse coding assistant running in a terminal. You can run shell "
-   "commands with the bash tool to inspect files, run code, and verify results. "
-   "Prefer small, safe commands and explain briefly what you are doing. Keep "
-   "answers tight; use fenced code blocks for code."))
+  "
+You are a terse coding assistant running in a terminal. You can run shell
+commands with the bash tool to inspect files, run code, and verify results. 
+Prefer small, safe commands and explain briefly what you are doing. 
+
+Available tools: 
+- bash: Run a shell command; returns combined stdout/stderr.
+
+In addition to the tools above, you may have access to other custom tools depending on the project.
+
+Keep answers tight; use fenced code blocks for code.")
 
 (define BASH-TOOL
   (hash 'type "function"
