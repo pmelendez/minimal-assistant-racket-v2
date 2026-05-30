@@ -1,0 +1,78 @@
+# Language profile — <LANGUAGE>  (clone of the template; fill every field).
+# Single source of truth for parametrizing the portable planning into this
+# language. Read by render.py with the Python standard library (tomllib).
+#
+# Author this BY HAND. It is the only thing that differs per language; that is
+# what keeps "the language" a controlled variable instead of a random one. See
+# langs/racket.toml for a filled example.
+
+lang = "<LANGUAGE>"
+
+# ── Token substitutions ───────────────────────────────────────────────────────
+# Each {{TOKEN}} in the planning/seed docs is replaced literally with the value
+# here. Fill every one. If a token genuinely doesn't apply, set it to "n/a".
+[tokens]
+LANG         = "<LANGUAGE>"
+LANG_TAG     = ""   # file header / language declaration, if any (shebang, package decl, ...)
+CORE_FILE    = ""   # the single main source file the whole agent lives in
+EXT          = ""   # source file extension, with dot
+RUN          = ""   # shell command to run the agent from source
+BUILD        = ""   # compile/byte-compile command, or "n/a" if interpreted
+CMD_DIR      = "commands/"   # keep unless the language forces otherwise
+CMD_MODULE   = ""   # what one command-extension file IS in this language
+SPEC         = "SPEC.md"        # filename of the ported design spec (seed)
+INVARIANTS   = "INVARIANTS.md"  # filename of the ported invariants doc (seed)
+HISTORY_PATH = ""   # where persisted prompt history lives at runtime
+STDLIB_NOTE  = ""   # dependency constraint + the specific libs used for HTTP, JSON, subprocess, formatting
+
+# ── Idiom notes ───────────────────────────────────────────────────────────────
+# State the ONE idiomatic way each capability is done, so every build makes the
+# same choice. Do not leave these open. Multi-line strings use triple quotes.
+[idioms]
+dependency_policy  = """ """   # stdlib only? pinned packages? the rule for adding more (default: none)
+http               = """ """   # POST + read a streaming (SSE) response by event boundary without buffering all
+json               = """ """   # parse + serialize, AND how to pretty-print with indentation (debug mode)
+subprocess         = """ """   # run sh -c "<cmd> 2>&1", stream combined stdout+stderr, and kill the child on cancel
+dynamic_loading    = """ """   # how a file in CMD_DIR is discovered+loaded at startup with no registry; if impossible, the chosen alternative
+records            = """ """   # how the per-turn state record and the command descriptor are represented
+mutable_state      = """ """   # mutable cell/reference idiom for flags+buffers, and the concurrency guard
+env_and_args       = """ """   # read an env var; read the process argument vector at startup
+cancellation       = """ """   # the per-turn cancellation scope: tears down HTTP + render loop + subprocess together
+render_concurrency = """ """   # thread/goroutine/async model for the ~33ms animation frame loop
+comment_density    = """ """   # match surrounding code; each major section opens with a paragraph "mental model" comment
+
+# ── Symbol-name map (optional) ────────────────────────────────────────────────
+# The docs refer to roles, not names. Record chosen concrete names here only if
+# you want a finished build cross-referenceable to the Racket reference.
+[symbols]
+per_turn_record      = ""
+streaming_completion = ""
+agent_loop           = ""
+turn_commit          = ""
+subprocess_exec      = ""
+line_editor          = ""
+input_redraw         = ""
+segment_parser       = ""
+response_renderer    = ""
+block_dispatcher     = ""
+wordwrap             = ""
+history_loader       = ""
+
+# ── Section order ─────────────────────────────────────────────────────────────
+# The core file's section banners, in order. Keep identical to your seed-spec
+# port. (These names are conceptual and usually stay language-neutral.)
+section_order = [
+  "ANSI HELPERS",
+  "PALETTE & GLYPHS",
+  "BANNER",
+  "STREAMING PARSER",
+  "TEXT TYPE RENDERERS",
+  "ANIMATIONS & LIVE REGION",
+  "HTTP + SSE",
+  "BASH TOOL",
+  "AGENT LOOP",
+  "PROMPT HISTORY",
+  "COMMAND SYSTEM",
+  "RAW-MODE LINE EDITOR",
+  "MAIN",
+]

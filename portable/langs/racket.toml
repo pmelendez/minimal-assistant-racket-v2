@@ -1,0 +1,111 @@
+# Language profile — Racket (filled reference instance).
+# Single source of truth for parametrizing the portable planning into Racket.
+# Read by render.py with the Python standard library (tomllib) — zero install.
+#
+# Clone _template.toml for a new language. The schema is fixed:
+#   lang            — display name
+#   [tokens]        — {{TOKEN}} -> value (literal substitution into docs)
+#   [idioms]        — multi-line prose; one decision per key, authored by hand
+#   [symbols]       — optional: concrete names in a finished build, for x-ref
+#   section_order   — array: the core file's section banners, in order
+
+lang = "Racket"
+
+[tokens]
+LANG         = "Racket"
+LANG_TAG     = "#lang racket"
+CORE_FILE    = "agent.rkt"
+EXT          = ".rkt"
+RUN          = "racket agent.rkt"
+BUILD        = "raco make agent.rkt"
+CMD_DIR      = "commands/"
+CMD_MODULE   = "a #lang racket source file providing one binding named commands"
+SPEC         = "prompt.md"
+INVARIANTS   = "AGENTS.md"
+HISTORY_PATH = ".thread/history"
+STDLIB_NOTE  = "standard Racket distribution only — no external packages (net/http-easy for HTTP, racket/json for JSON, racket/system for subprocess, racket/format for formatting)"
+
+[idioms]
+dependency_policy = """
+Standard distribution only; adding a package is disallowed. Dynamic discovery/
+loading uses racket/runtime-path, racket/path, dynamic-require."""
+
+http = """
+net/http-easy `post` with #:data and a streaming response port. Read by SSE
+event boundary (\\n\\n), not by line, to keep events whole. The HTTP path mutates
+only the shared streaming buffers under the per-turn lock; it never writes to the
+terminal."""
+
+json = """
+racket/json. Parse with string->jsexpr, serialize with jsexpr->string.
+Pretty-print: (jsexpr->string v #:indent 2) — the #:indent keyword is accepted by
+Racket's json lib."""
+
+subprocess = """
+racket/system, run as: sh -c "<command> 2>&1" so stdout+stderr combine into one
+stream. The live subprocess is tracked in current-subproc and killed explicitly
+via kill-subproc! on cancellation — it is the one resource the per-turn custodian
+does not fully reap."""
+
+dynamic_loading = """
+Resolve commands/ relative to source with define-runtime-path (works from
+`racket agent.rkt` and a compiled build). At startup, glob commands/*.rkt and
+dynamic-require the `commands` binding from each, each guarded so one broken file
+logs a dim line and is skipped rather than crashing the agent."""
+
+records = """
+`struct` for the per-turn state record (mutable fields). The command descriptor is
+a plain hash with keys 'name 'summary 'run — chosen over a struct so command files
+need not import a shared definition."""
+
+mutable_state = """
+box / unbox / set-box! for flags and streaming buffers. Shared turn state is
+mutated only under with-lock."""
+
+env_and_args = """
+(getenv \"NAME\") for environment; (current-command-line-arguments) for the arg
+vector (immutable after startup)."""
+
+cancellation = """
+Per-turn custodian: (define cust (make-custodian)), wrap turn work in
+(parameterize ([current-custodian cust]) ...). The SIGINT/exn:break handler stops
+the frame loop, kills the subprocess explicitly, and custodian-shutdown-all's.
+This is the planning docs' \"per-turn cancellation scope\"."""
+
+render_concurrency = """
+A per-turn animation thread under the turn's custodian, ~33ms tick, writing frames
+wrapped in synchronized-output begin/end."""
+
+comment_density = """
+Each major section opens with a paragraph-length \"mental model\" comment; preserve
+and update those when changing a section."""
+
+[symbols]
+per_turn_record       = "turn struct"
+streaming_completion  = "stream-completion"
+agent_loop            = "run-agent / run-turn"
+turn_commit           = "commit-turn"
+subprocess_exec       = "execute-bash!"
+line_editor           = "read-line-raw"
+input_redraw          = "redraw-input!"
+segment_parser        = "parse-response-segments"
+response_renderer     = "render-response-lines"
+block_dispatcher      = "render-block"
+wordwrap              = "word-wrap / visual-length"
+history_loader        = "load-history!"
+
+section_order = [
+  "ANSI HELPERS",
+  "PALETTE & GLYPHS",
+  "BANNER",
+  "STREAMING PARSER",
+  "TEXT TYPE RENDERERS",
+  "ANIMATIONS & LIVE REGION",
+  "HTTP + SSE",
+  "BASH TOOL",
+  "AGENT LOOP",
+  "PROMPT HISTORY",
+  "COMMAND SYSTEM",
+  "RAW-MODE LINE EDITOR",
+  "MAIN",
+]
