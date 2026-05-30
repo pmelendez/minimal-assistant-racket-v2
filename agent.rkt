@@ -68,7 +68,11 @@
 (define faint     '(100 95 84))     ; quaternary, hairlines and rests
 (define accent    '(210 105 74))    ; #d2694a — "Ember", the one fixed brand accent
 (define rule-soft '(56 52 46))      ; thin rule above prompt and turn separator
-(define error-c   '(184 70 56))     ; slate-danger #a83a26, lifted for dark bg
+(define error-c      '(184 70 56))     ; slate-danger #a83a26, lifted for dark bg
+(define str-c        '(152 190 140))   ; muted green — string values
+(define num-c        '(190 160 110))   ; warm amber — numbers / booleans
+(define accent-dim-c '(150 78 55))     ; dimmed accent — code borders, inline code
+(define code-bg-c    '(40 37 33))      ; warm dark — distinct from terminal bg on dark themes
 
 (define GLYPH-USER    "›")
 (define GLYPH-DOT     "·")
@@ -77,6 +81,7 @@
 (define GLYPH-ERR     "⚠")
 (define BRAILLE       "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 (define DASH          "─")
+(define GLYPH-BLOCK   "░")
 
 ;; --- color motion ---
 ;; lerp-color: linear blend between two RGB triples at t in [0,1].
@@ -156,9 +161,14 @@
   (define v (getenv "COLUMNS"))
   (or (and v (string->number v)) 80))
 
+;; Strip ANSI SGR escape sequences to compute visible column width.
+(define (strip-ansi s) (regexp-replace* #px"\x1b\\[[0-9;]*m" s ""))
+(define (visual-length s) (string-length (strip-ansi s)))
+
 ;; Word-wrap `s` to at most `max-cols` visible columns.
+;; Uses visual-length so pre-styled strings (with SGR codes) wrap correctly.
 (define (word-wrap s max-cols)
-  (if (<= (string-length s) max-cols)
+  (if (<= (visual-length s) max-cols)
       (list s)
       (let loop ([words (string-split s " ")] [line ""] [out '()])
         (cond
@@ -168,9 +178,129 @@
            (define w (car words))
            (define candidate (if (string=? line "") w (string-append line " " w)))
            (cond
-             [(<= (string-length candidate) max-cols) (loop (cdr words) candidate out)]
+             [(<= (visual-length candidate) max-cols) (loop (cdr words) candidate out)]
              [(string=? line "")                      (loop (cdr words) "" (cons w out))]
              [else                                    (loop words "" (cons line out))])]))))
+
+;; Inline Markdown → styled string. One prose line in, one styled line out.
+;; ATX headers are handled separately in parse-response-segments.
+(define (render-inline-md s)
+  (define s1 (regexp-replace* #px"\\*\\*(.+?)\\*\\*" s
+                               (lambda (_ cap) (style cap BOLD))))
+  (define s2 (regexp-replace* #px"__(.+?)__" s1
+                               (lambda (_ cap) (style cap BOLD))))
+  (define s3 (regexp-replace* #px"\\*([^*\n]+?)\\*" s2
+                               (lambda (_ cap) (style cap ITALIC))))
+  (define s4 (regexp-replace* #px"_([^_\n]+?)_" s3
+                               (lambda (_ cap) (style cap ITALIC))))
+  (regexp-replace* #px"`([^`\n]+?)`" s4
+                   (lambda (_ cap) (style cap (fg accent-dim-c)))))
+
+;; Code token highlighting -------------------------------------------------
+
+;; Scalar value for JSON / YAML: numbers, booleans, or bare strings.
+(define (highlight-scalar s)
+  (cond [(string=? s "") ""]
+        [(regexp-match? #px"^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$" s) (style s (fg num-c))]
+        [(regexp-match? #px"^(?i:true|false|null|yes|no)$" s) (style s BOLD)]
+        [else (style s (fg str-c))]))
+
+(define (highlight-json-line line)
+  (let loop ([s line] [acc '()])
+    (cond
+      [(string=? s "") (apply string-append (reverse acc))]
+      ;; Object key: "string" followed by optional-whitespace colon
+      [(regexp-match #px"^(\"(?:[^\"\\\\]|\\\\.)*\")(\\s*:)" s)
+       => (lambda (m)
+            (define str-tok (cadr m))
+            (define colon-tok (caddr m))
+            (loop (substring s (+ (string-length str-tok) (string-length colon-tok)))
+                  (cons (string-append (style str-tok (fg accent)) (style colon-tok (fg muted)))
+                        acc)))]
+      ;; String value (not followed by colon)
+      [(regexp-match #px"^\"(?:[^\"\\\\]|\\\\.)*\"" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok)) (cons (style tok (fg str-c)) acc)))]
+      ;; Number
+      [(regexp-match #px"^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok)) (cons (style tok (fg num-c)) acc)))]
+      ;; Boolean / null
+      [(regexp-match #px"^(true|false|null)" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok))
+                  (cons (style tok BOLD (fg accent-dim-c)) acc)))]
+      ;; Structural punctuation
+      [(regexp-match #px"^[{}\\[\\]:,]" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok)) (cons (style tok (fg muted)) acc)))]
+      [else (loop (substring s 1) (cons (string (string-ref s 0)) acc))])))
+
+(define (highlight-yaml-line line)
+  (cond
+    ;; Comment
+    [(regexp-match? #px"^\\s*#" line) (style line DIM)]
+    ;; List bullet: - item
+    [(regexp-match #px"^(\\s*-\\s)(.*)" line)
+     => (lambda (m)
+          (string-append (style (cadr m) (fg accent-dim-c))
+                         (highlight-scalar (caddr m))))]
+    ;; Mapping key: key: value
+    [(regexp-match #px"^(\\s*\\S[^:]*)(:\\s*)(.*)" line)
+     => (lambda (m)
+          (string-append (style (cadr m) (fg accent))
+                         (style (caddr m) (fg muted))
+                         (highlight-scalar (cadddr m))))]
+    [else (highlight-scalar line)]))
+
+(define (highlight-generic-line line)
+  (let loop ([s line] [acc '()])
+    (cond
+      [(string=? s "") (apply string-append (reverse acc))]
+      ;; Comment to end of line
+      [(regexp-match? #px"^(//|#|--)" s)
+       (loop "" (cons (style s DIM) acc))]
+      ;; Double-quoted string
+      [(regexp-match #px"^\"[^\"]*\"" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok)) (cons (style tok (fg str-c)) acc)))]
+      ;; Single-quoted string
+      [(regexp-match #px"^'[^']*'" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok)) (cons (style tok (fg str-c)) acc)))]
+      ;; Number
+      [(regexp-match #px"^-?[0-9]+(\\.[0-9]+)?" s)
+       => (lambda (m)
+            (define tok (car m))
+            (loop (substring s (string-length tok)) (cons (style tok (fg num-c)) acc)))]
+      [else (loop (substring s 1) (cons (string (string-ref s 0)) acc))])))
+
+(define (highlight-code-line lang line)
+  (case (string-downcase lang)
+    [("json")       (highlight-json-line line)]
+    [("yaml" "yml") (highlight-yaml-line line)]
+    [else           (highlight-generic-line line)]))
+
+;; Render one code line: apply per-language highlight, then pad to CODE-BG-WIDTH
+;; with the code background color. Any internal RESET is followed by a bg
+;; re-assertion so the background extends through the entire line.
+(define code-bg-seq (rgb-bg code-bg-c))
+
+(define (render-code-bg-line prefix highlighted)
+  ;; base: bg + explicit fg so code text is readable on any dark terminal bg.
+  (define base (string-append code-bg-seq (fg ink-soft)))
+  (define patched
+    (regexp-replace* #px"\x1b\\[0m" highlighted (string-append RESET base)))
+  (define vlen (+ (string-length prefix) (visual-length highlighted)))
+  ;; Extend bg to full terminal width so long lines never overflow the box.
+  (define pad-count (max 0 (- (terminal-cols) vlen)))
+  (string-append base prefix patched (make-string pad-count #\space) RESET))
 
 ;; 2 (user committed) — › glyph in accent, body in ink, 4-space continuation.
 (define (render-user-committed-lines u)
@@ -206,21 +336,24 @@
 ;; extra indent step — no background, no left bar.
 
 (define (parse-response-segments text)
-  (let loop ([ls (split-lines text)] [in-code #f] [acc '()])
+  (let loop ([ls (split-lines text)] [code-lang #f] [acc '()])
     (cond
       [(null? ls) (reverse acc)]
       [else
        (define ln (car ls))
        (cond
          [(regexp-match? #px"^\\s*```" ln)
-          (if in-code
+          (if code-lang
               (loop (cdr ls) #f acc)
-              (loop (cdr ls) #t (cons (list 'code-open
-                                            (string-trim (regexp-replace #px"^\\s*```" ln "")))
-                                      acc)))]
-         [in-code (loop (cdr ls) #t (cons (list 'code ln) acc))]
-         [else    (loop (cdr ls) #f (cons (list 'text ln) acc))])])))
-
+              (let ([lang (string-trim (regexp-replace #px"^\\s*```" ln ""))])
+                (loop (cdr ls) lang (cons (list 'code-open lang) acc))))]
+         [code-lang
+          (loop (cdr ls) code-lang (cons (list 'code code-lang ln) acc))]
+         [(regexp-match #px"^(#{1,3})\\s+(.*)" ln)
+          => (lambda (m)
+               (loop (cdr ls) #f
+                     (cons (list 'header (string-length (cadr m)) (caddr m)) acc)))]
+         [else (loop (cdr ls) #f (cons (list 'text ln) acc))])])))
 (define (render-response-lines ts final?)
   (define streaming? (and (turn-streaming? ts)
                           (eq? (turn-state ts) 'normal)
@@ -232,19 +365,26 @@
         [else
          (match (car segs)
            [(list 'text s)
-            (define wrapped (word-wrap s (- (terminal-cols) 4)))
+            (define wrapped (word-wrap (render-inline-md s) (- (terminal-cols) 4)))
             (loop (cdr segs)
                   (append (reverse (map (lambda (l) (string-append "    " l)) wrapped))
                           out))]
+           [(list 'header level text)
+            (define indent (make-string (* 2 (sub1 level)) #\space))
+            (loop (cdr segs)
+                  (cons ""
+                        (cons (string-append "    " indent (style text (fg accent) BOLD))
+                              out)))]
            [(list 'code-open lang)
+            (define border (style GLYPH-BLOCK (fg accent-dim-c)))
             (if (non-empty-string? lang)
                 (loop (cdr segs)
-                      (cons (string-append "    "
-                                           (style (string-append GLYPH-DOT " " lang) DIM))
-                            out))
+                      (cons (string-append "    " border " " (style lang DIM)) out))
                 (loop (cdr segs) out))]
-           [(list 'code s)
-            (loop (cdr segs) (cons (string-append "      " (style s DIM)) out))])])))
+           [(list 'code lang s)
+            (loop (cdr segs)
+                  (cons (render-code-bg-line "      " (highlight-code-line lang s))
+                        out))])])))
   ;; While streaming, blink the cursor at the end of the last line.
   (cond
     [(and streaming? (pair? lines))
@@ -252,7 +392,6 @@
      (append (drop-right lines 1)
              (list (string-append (last lines) tail)))]
     [else lines]))
-
 ;; 7/8/9 (tool — one collapsed line)
 ;; Bare design: a single dim bullet per tool, e.g.
 ;;   "·  ran `git status` · 0.4s"   (done)
