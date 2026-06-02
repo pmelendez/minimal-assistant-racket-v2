@@ -81,7 +81,10 @@
 (define GLYPH-ERR     "⚠")
 (define BRAILLE       "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 (define DASH          "─")
-(define GLYPH-BLOCK   "░")
+(define GLYPH-BLOCK        "░")
+(define GLYPH-OPEN-DIAMOND "◇")
+(define GLYPH-VBAR         "│")
+(define GLYPH-CORNER       "┌")
 
 ;; --- color motion ---
 ;; lerp-color: linear blend between two RGB triples at t in [0,1].
@@ -111,10 +114,11 @@
 ;; Quiet wordmark: ◆ thread · model. No box, no rule — the structure is
 ;; whitespace, the only decoration is the diamond in accent.
 (define (banner-line)
-  (string-append "  "
-                 (style GLYPH-DIAMOND (fg accent)) " "
-                 (style "thread" BOLD)
-                 (style (string-append " · " MODEL) DIM)))
+  (string-append
+   "  "
+   (style GLYPH-DIAMOND (fg accent))
+   (style " yert" BOLD)
+   (style (string-append " · " MODEL) DIM)))
 
 (define (exit-banner-line)
   (style (string-append "  " (make-string 5 (string-ref DASH 0))) DIM))
@@ -293,14 +297,11 @@
 (define code-bg-seq (rgb-bg code-bg-c))
 
 (define (render-code-bg-line prefix highlighted)
-  ;; base: bg + explicit fg so code text is readable on any dark terminal bg.
   (define base (string-append code-bg-seq (fg ink-soft)))
-  (define patched
-    (regexp-replace* #px"\x1b\\[0m" highlighted (string-append RESET base)))
-  (define vlen (+ (string-length prefix) (visual-length highlighted)))
-  ;; Extend bg to full terminal width so long lines never overflow the box.
+  (define (patch s) (regexp-replace* #px"\x1b\\[0m" s (string-append RESET base)))
+  (define vlen (+ (visual-length prefix) (visual-length highlighted)))
   (define pad-count (max 0 (- (terminal-cols) vlen)))
-  (string-append base prefix patched (make-string pad-count #\space) RESET))
+  (string-append base (patch prefix) (patch highlighted) (make-string pad-count #\space) RESET))
 
 ;; 2 (user committed) — › glyph in accent, body in ink, 4-space continuation.
 (define (render-user-committed-lines u)
@@ -349,6 +350,8 @@
                 (loop (cdr ls) lang (cons (list 'code-open lang) acc))))]
          [code-lang
           (loop (cdr ls) code-lang (cons (list 'code code-lang ln) acc))]
+         [(regexp-match? #px"^-{3,}$" (string-trim ln))
+          (loop (cdr ls) #f (cons '(hr) acc))]
          [(regexp-match #px"^(#{1,3})\\s+(.*)" ln)
           => (lambda (m)
                (loop (cdr ls) #f
@@ -359,32 +362,52 @@
                           (eq? (turn-state ts) 'normal)
                           (not final?)))
   (define lines
-    (let loop ([segs (parse-response-segments (turn-response ts))] [out '()])
+    (let loop ([segs (parse-response-segments (turn-response ts))] [out '()] [first? #t])
       (cond
         [(null? segs) (reverse out)]
         [else
          (match (car segs)
            [(list 'text s)
-            (define wrapped (word-wrap (render-inline-md s) (- (terminal-cols) 4)))
-            (loop (cdr segs)
-                  (append (reverse (map (lambda (l) (string-append "    " l)) wrapped))
-                          out))]
+            (cond
+              [(string=? s "")
+               (loop (cdr segs) (cons "" out) first?)]
+              [first?
+               (define wrapped (word-wrap (render-inline-md s) (- (terminal-cols) 4)))
+               (define first-line
+                 (string-append "  " (style GLYPH-OPEN-DIAMOND (fg muted)) " " (car wrapped)))
+               (define rest-lines
+                 (map (lambda (l) (string-append "    " l)) (cdr wrapped)))
+               (loop (cdr segs)
+                     (append (reverse (cons first-line rest-lines)) out)
+                     #f)]
+              [else
+               (define wrapped (word-wrap (render-inline-md s) (- (terminal-cols) 4)))
+               (loop (cdr segs)
+                     (append (reverse (map (lambda (l) (string-append "    " l)) wrapped)) out)
+                     #f)])]
            [(list 'header level text)
             (define indent (make-string (* 2 (sub1 level)) #\space))
             (loop (cdr segs)
                   (cons ""
                         (cons (string-append "    " indent (style text (fg accent) BOLD))
-                              out)))]
+                              out))
+                  #f)]
            [(list 'code-open lang)
-            (define border (style GLYPH-BLOCK (fg accent-dim-c)))
             (if (non-empty-string? lang)
                 (loop (cdr segs)
-                      (cons (string-append "    " border " " (style lang DIM)) out))
-                (loop (cdr segs) out))]
+                      (cons (string-append "  " (style GLYPH-DOT (fg muted)) " " (style lang DIM)) out)
+                      first?)
+                (loop (cdr segs) out first?))]
            [(list 'code lang s)
+            (define bar (style GLYPH-VBAR (fg faint)))
+            (define prefix (string-append "  " bar " "))
             (loop (cdr segs)
-                  (cons (render-code-bg-line "      " (highlight-code-line lang s))
-                        out))])])))
+                  (cons (render-code-bg-line prefix (highlight-code-line lang s)) out)
+                  first?)]
+           [(list 'hr)
+            (loop (cdr segs)
+                  (cons (string-append "    " (style "───" (fg faint))) out)
+                  first?)])])))
   ;; While streaming, blink the cursor at the end of the last line.
   (cond
     [(and streaming? (pair? lines))
